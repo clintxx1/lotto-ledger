@@ -6,13 +6,25 @@ const HEADERS = [
   "DRAW DATE",
   "AGENT NUMBER",
   "TICKET OCCURRENCE",
+  "AMOUNT OF WINNINGS",
+  "VALIDATION DATE",
+  "REASON",
 ] as const;
 
-/**
- * Build and download the ledger as an .xlsx containing a native, styled Excel
- * table — coloured header, filter dropdowns, and banded rows (ExcelJS
- * `TableStyleMedium2`). The draw date is written as a real m/d/yyyy date.
- */
+const WIDTHS = [22, 12, 16, 16, 18, 14, 16];
+// 1-based column indexes (header is row 1).
+const DRAW_COL = 2;
+const AMOUNT_COL = 5;
+const VALIDATION_COL = 6;
+
+/** "20,000" -> 20000 (number) for a real Excel cell; "" stays empty. */
+function amountValue(s: string): number | string {
+  if (!s.trim()) return "";
+  const n = Number(s.replace(/,/g, ""));
+  return Number.isFinite(n) ? n : s;
+}
+
+/** Build and download the ledger as an .xlsx with a native, styled Excel table. */
 export async function exportRows(rows: TicketRow[]): Promise<void> {
   const { Workbook } = await import("exceljs");
   const wb = new Workbook();
@@ -27,22 +39,27 @@ export async function exportRows(rows: TicketRow[]): Promise<void> {
     columns: HEADERS.map((name) => ({ name, filterButton: true })),
     rows: rows.map((r) => [
       r.ticketNumber,
-      isoToDate(r.drawDate),
+      isoToDate(r.drawDate) ?? "",
       r.agentNumber,
       r.occurrence,
+      amountValue(r.amountOfWinnings),
+      isoToDate(r.validationDate) ?? "",
+      r.reason,
     ]),
   });
 
-  const widths = [22, 14, 16, 18];
-  widths.forEach((w, i) => {
+  WIDTHS.forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
   });
-  // Real date format on the Draw Date column (B), header is row 1.
   for (let i = 0; i < rows.length; i++) {
-    const cell = ws.getCell(i + 2, 2);
-    if (cell.value instanceof Date) cell.numFmt = "m/d/yyyy";
+    const rowNo = i + 2;
+    for (const col of [DRAW_COL, VALIDATION_COL]) {
+      const cell = ws.getCell(rowNo, col);
+      if (cell.value instanceof Date) cell.numFmt = "m/d/yyyy";
+    }
+    const amt = ws.getCell(rowNo, AMOUNT_COL);
+    if (typeof amt.value === "number") amt.numFmt = "#,##0";
   }
-  ws.getRow(1).height = 20;
 
   const buffer = await wb.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
@@ -74,6 +91,8 @@ export async function importRows(file: File): Promise<Omit<TicketRow, "id">[]> {
     }
     return "";
   };
+  const text = (v: unknown): string =>
+    typeof v === "number" ? v.toLocaleString("en-US") : String(v).trim();
 
   return json
     .map((row) => ({
@@ -82,6 +101,12 @@ export async function importRows(file: File): Promise<Omit<TicketRow, "id">[]> {
       agentNumber: String(get(row, "AGENT NUMBER")).trim(),
       occurrence:
         String(get(row, "TICKET OCCURRENCE")).trim().toUpperCase() || "1ST",
+      amountOfWinnings: text(get(row, "AMOUNT OF WINNINGS")),
+      validationDate: toISODate(get(row, "VALIDATION DATE")),
+      reason: String(get(row, "REASON")).trim(),
     }))
-    .filter((r) => r.ticketNumber || r.agentNumber || r.drawDate);
+    .filter(
+      (r) =>
+        r.ticketNumber || r.agentNumber || r.drawDate || r.validationDate || r.amountOfWinnings,
+    );
 }
