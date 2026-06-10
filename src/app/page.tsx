@@ -1,11 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, FileUp, Plus, Ticket, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { LedgerControls } from "@/components/LedgerControls";
+import { Pagination } from "@/components/Pagination";
 import { TicketTable } from "@/components/TicketTable";
 import { UploadZone } from "@/components/UploadZone";
 import { isoToDisplay } from "@/lib/date";
+import {
+  distinctOccurrences,
+  EMPTY_FILTERS,
+  filterRows,
+  type Filters,
+} from "@/lib/filter";
 import { scanTicket } from "@/lib/ocr";
 import { toOrdinal } from "@/lib/ordinal";
 import { loadRows, saveRows } from "@/lib/storage";
@@ -17,12 +25,19 @@ const btnSecondary =
 const btnPrimary =
   "inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50";
 
+const PAGE_SIZES = [25, 50, 100];
+
 export default function Home() {
   const [rows, setRows] = useState<TicketRow[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState("Reading ticket");
+
+  const [search, setSearch] = useState("");
+  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZES[0]);
 
   // Mirror of `rows` for reads inside async handlers (avoids stale closures).
   const rowsRef = useRef<TicketRow[]>([]);
@@ -40,6 +55,24 @@ export default function Home() {
     if (hydrated) saveRows(rows);
   }, [rows, hydrated]);
 
+  // Search/filter the full set, then paginate the result.
+  const filtered = useMemo(
+    () => filterRows(rows, search, filters),
+    [rows, search, filters],
+  );
+  const occurrences = useMemo(() => distinctOccurrences(rows), [rows]);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const paged = useMemo(
+    () => filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [filtered, currentPage, pageSize],
+  );
+
+  // Reset to the first page whenever the result set or page size changes.
+  useEffect(() => {
+    setPage(1);
+  }, [search, filters, pageSize]);
+
   async function handleFile(file: File) {
     setBusy(true);
     setProgress(0);
@@ -56,6 +89,7 @@ export default function Home() {
         return;
       }
 
+      const isValidation = parsed.kind === "validation";
       const sameCount = rowsRef.current.filter(
         (r) => r.ticketNumber === parsed.ticketNumber,
       ).length;
@@ -66,10 +100,15 @@ export default function Home() {
         drawDate: parsed.drawDate,
         agentNumber: parsed.agentNumber,
         occurrence,
+        amountOfWinnings: parsed.amount,
+        validationDate: parsed.validationDate,
+        reason: isValidation ? "Quality Control" : "",
       };
       setRows((prev) => [...prev, row]);
-      toast.success("Ticket imported", {
-        description: `${parsed.ticketNumber} · ${isoToDisplay(parsed.drawDate)} · ${occurrence}`,
+      toast.success(isValidation ? "Validation imported" : "Ticket imported", {
+        description: isValidation
+          ? `${parsed.ticketNumber} · ${isoToDisplay(parsed.validationDate)}${parsed.amount ? ` · ₱${parsed.amount}` : ""} · ${occurrence}`
+          : `${parsed.ticketNumber} · ${isoToDisplay(parsed.drawDate)} · ${occurrence}`,
       });
     } catch (err) {
       console.error(err);
@@ -101,6 +140,9 @@ export default function Home() {
         drawDate: "",
         agentNumber: "",
         occurrence: "1ST",
+        amountOfWinnings: "",
+        validationDate: "",
+        reason: "",
       },
     ]);
   }
@@ -114,8 +156,12 @@ export default function Home() {
 
   async function handleExport() {
     try {
-      await exportRows(rows);
-      toast.success("Spreadsheet downloaded");
+      // Export what's currently shown (search + filters applied), across all pages.
+      await exportRows(filtered);
+      const n = filtered.length;
+      toast.success(
+        `Downloaded ${n} row${n === 1 ? "" : "s"}${n < rows.length ? " (filtered)" : ""}`,
+      );
     } catch (err) {
       console.error(err);
       toast.error("Export failed");
@@ -198,7 +244,7 @@ export default function Home() {
               </button>
               <button
                 onClick={() => void handleExport()}
-                disabled={rows.length === 0}
+                disabled={filtered.length === 0}
                 className={btnPrimary}
               >
                 <Download className="h-4 w-4" /> Download .xlsx
@@ -217,11 +263,31 @@ export default function Home() {
             </div>
           </div>
 
-          <TicketTable
-            rows={rows}
-            onUpdate={handleUpdate}
-            onDelete={handleDelete}
-          />
+          {rows.length > 0 && (
+            <LedgerControls
+              search={search}
+              onSearchChange={setSearch}
+              filters={filters}
+              onFiltersChange={setFilters}
+              occurrences={occurrences}
+              filteredCount={filtered.length}
+              totalCount={rows.length}
+            />
+          )}
+
+          <TicketTable rows={paged} onUpdate={handleUpdate} onDelete={handleDelete} />
+
+          {filtered.length > PAGE_SIZES[0] && (
+            <Pagination
+              page={currentPage}
+              pageCount={pageCount}
+              pageSize={pageSize}
+              total={filtered.length}
+              pageSizeOptions={PAGE_SIZES}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+            />
+          )}
         </section>
 
         <footer className="mt-10 text-center text-xs text-slate-400">
