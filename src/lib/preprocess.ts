@@ -1,14 +1,5 @@
 export type PreprocessMode = "adaptive" | "binary" | "gray";
 
-function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("Could not load image"));
-    img.src = src;
-  });
-}
-
 /**
  * Adaptive (local-mean) threshold via an integral image. For each pixel we
  * compare it to the average of its neighbourhood minus a constant — this copes
@@ -61,15 +52,60 @@ function adaptiveThreshold(
 }
 
 /**
- * Prepare a ticket photo for OCR. Upscales small images, converts to grayscale,
- * then applies one of three enhancements so the OCR ensemble sees diverse views:
- * - "adaptive": local-mean threshold (best for faint/uneven print)
- * - "binary":   global contrast-stretch + threshold (drops the watermark)
- * - "gray":     contrast-stretched grayscale (gentle fallback)
+ * In-place pixel enhancement (grayscale + one of three thresholding modes).
+ * Pure — operates only on an RGBA buffer — so it is shared by the browser
+ * preprocessor and the Node OCR test harness.
+ */
+export function enhance(
+  d: Uint8ClampedArray,
+  w: number,
+  h: number,
+  mode: PreprocessMode,
+): void {
+  const lum = new Float32Array(w * h);
+  let min = 255;
+  let max = 0;
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    lum[p] = l;
+    if (l < min) min = l;
+    if (l > max) max = l;
+  }
+
+  if (mode === "adaptive") {
+    adaptiveThreshold(d, lum, w, h);
+    return;
+  }
+
+  const range = Math.max(1, max - min);
+  const THRESHOLD = 145;
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const stretched = ((lum[p] - min) / range) * 255;
+    const v = mode === "binary" ? (stretched < THRESHOLD ? 0 : 255) : stretched;
+    d[i] = v;
+    d[i + 1] = v;
+    d[i + 2] = v;
+    d[i + 3] = 255;
+  }
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Could not load image"));
+    img.src = src;
+  });
+}
+
+/**
+ * Prepare a ticket photo for OCR: upscale, optionally rotate by `rotateDeg`
+ * (0/90/180/270, for sideways photos), then enhance for the chosen variant.
  */
 export async function preprocess(
   file: File,
   mode: PreprocessMode,
+  rotateDeg = 0,
 ): Promise<HTMLCanvasElement> {
   const url = URL.createObjectURL(file);
   try {
@@ -80,46 +116,26 @@ export async function preprocess(
 
     const targetW = Math.min(2200, Math.max(1500, baseW));
     const scale = targetW / baseW;
-    const w = Math.round(baseW * scale);
-    const h = Math.round(baseH * scale);
+    const dw = Math.round(baseW * scale);
+    const dh = Math.round(baseH * scale);
+
+    const rot = (((rotateDeg % 360) + 360) % 360) as 0 | 90 | 180 | 270;
+    const swap = rot === 90 || rot === 270;
+    const cw = swap ? dh : dw;
+    const ch = swap ? dw : dh;
 
     const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
+    canvas.width = cw;
+    canvas.height = ch;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) throw new Error("Canvas is not supported in this browser");
-    ctx.drawImage(img, 0, 0, w, h);
+    ctx.translate(cw / 2, ch / 2);
+    ctx.rotate((rot * Math.PI) / 180);
+    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-    const image = ctx.getImageData(0, 0, w, h);
-    const d = image.data;
-
-    // Grayscale luminance, tracking min/max for the contrast stretch.
-    const lum = new Float32Array(w * h);
-    let min = 255;
-    let max = 0;
-    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-      const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      lum[p] = l;
-      if (l < min) min = l;
-      if (l > max) max = l;
-    }
-
-    if (mode === "adaptive") {
-      adaptiveThreshold(d, lum, w, h);
-    } else {
-      const range = Math.max(1, max - min);
-      const THRESHOLD = 145;
-      for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-        const stretched = ((lum[p] - min) / range) * 255;
-        const v =
-          mode === "binary" ? (stretched < THRESHOLD ? 0 : 255) : stretched;
-        d[i] = v;
-        d[i + 1] = v;
-        d[i + 2] = v;
-        d[i + 3] = 255;
-      }
-    }
-
+    const image = ctx.getImageData(0, 0, cw, ch);
+    enhance(image.data, cw, ch, mode);
     ctx.putImageData(image, 0, 0);
     return canvas;
   } finally {

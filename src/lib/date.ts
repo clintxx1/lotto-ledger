@@ -58,3 +58,14 @@ export function isoToDate(iso: string): Date | null {
   if (!m) return null;
   return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
 }
+
+/** ISO `YYYY-MM-DD` -> Date at LOCAL midnight (for calendar display). undefined if invalid. */
+export function isoToLocalDate(iso: string): Date | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? "");
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : undefined;
+}
+
+/** Local Date -> ISO `YYYY-MM-DD` using local calendar fields. */
+export function localDateToISO(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}

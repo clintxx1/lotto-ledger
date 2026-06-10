@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Check, Pencil, Trash2, TriangleAlert, X } from "lucide-react";
+import { DatePicker } from "@/components/DatePicker";
 import { cn } from "@/lib/cn";
 import { isoToDisplay } from "@/lib/date";
 import type { TicketRow } from "@/lib/types";
@@ -14,19 +15,26 @@ type Props = {
   onDelete: (ids: string[]) => void;
 };
 
-const COLUMNS: { key: FieldKey; label: string; mono?: boolean }[] = [
+const COLUMNS: { key: FieldKey; label: string; mono?: boolean; date?: boolean }[] = [
   { key: "ticketNumber", label: "Ticket Number", mono: true },
-  { key: "drawDate", label: "Draw Date" },
+  { key: "drawDate", label: "Draw Date", date: true },
   { key: "agentNumber", label: "Agent Number", mono: true },
   { key: "occurrence", label: "Occurrence" },
+  { key: "amountOfWinnings", label: "Amount of Winnings" },
+  { key: "validationDate", label: "Validation Date", date: true },
+  { key: "reason", label: "Reason" },
 ];
 
-/** Loose format checks used to flag rows that may need a manual fix. */
-const FIELD_PATTERNS: Record<FieldKey, RegExp> = {
+// Loose format checks; a non-empty value that fails its check is flagged. Fields
+// without a pattern (e.g. reason) and empty values are never flagged — blanks are
+// expected (a ticket has no validation columns, a validation has no draw date).
+const FIELD_PATTERNS: Partial<Record<FieldKey, RegExp>> = {
   ticketNumber: /^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/i,
   drawDate: /^\d{4}-\d{2}-\d{2}$/,
   agentNumber: /^\d{3}-\d{4}-\d$/,
   occurrence: /^\d+(ST|ND|RD|TH)$/i,
+  amountOfWinnings: /^[\d,]+(\.\d{1,2})?$/,
+  validationDate: /^\d{4}-\d{2}-\d{2}$/,
 };
 
 export function TicketTable({ rows, onUpdate, onDelete }: Props) {
@@ -34,7 +42,7 @@ export function TicketTable({ rows, onUpdate, onDelete }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<TicketRow | null>(null);
 
-  const allSelected = rows.length > 0 && selected.size === rows.length;
+  const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
 
   function toggle(id: string) {
     setSelected((prev) => {
@@ -46,7 +54,12 @@ export function TicketTable({ rows, onUpdate, onDelete }: Props) {
   }
 
   function toggleAll() {
-    setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)));
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (allSelected) rows.forEach((r) => next.delete(r.id));
+      else rows.forEach((r) => next.add(r.id));
+      return next;
+    });
   }
 
   function startEdit(row: TicketRow) {
@@ -72,9 +85,9 @@ export function TicketTable({ rows, onUpdate, onDelete }: Props) {
   if (rows.length === 0) {
     return (
       <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-6 py-16 text-center">
-        <p className="text-sm font-medium text-slate-700">No tickets yet</p>
+        <p className="text-sm font-medium text-slate-700">No matching rows</p>
         <p className="mt-1 text-sm text-slate-400">
-          Upload a ticket photo above and the scraped rows show up here.
+          Upload a ticket or validation photo above, or adjust your search and filters.
         </p>
       </div>
     );
@@ -106,11 +119,11 @@ export function TicketTable({ rows, onUpdate, onDelete }: Props) {
                   checked={allSelected}
                   onChange={toggleAll}
                   className="h-4 w-4 cursor-pointer accent-emerald-600"
-                  aria-label="Select all rows"
+                  aria-label="Select all rows on this page"
                 />
               </th>
               {COLUMNS.map((c) => (
-                <th key={c.key} className="px-4 py-3">
+                <th key={c.key} className="whitespace-nowrap px-4 py-3">
                   {c.label}
                 </th>
               ))}
@@ -125,9 +138,7 @@ export function TicketTable({ rows, onUpdate, onDelete }: Props) {
                   key={row.id}
                   className={cn(
                     "border-b border-slate-100 transition-colors last:border-0",
-                    selected.has(row.id)
-                      ? "bg-emerald-50/50"
-                      : "hover:bg-slate-50",
+                    selected.has(row.id) ? "bg-emerald-50/50" : "hover:bg-slate-50",
                   )}
                 >
                   <td className="px-4 py-2.5">
@@ -142,23 +153,20 @@ export function TicketTable({ rows, onUpdate, onDelete }: Props) {
 
                   {COLUMNS.map((c) => {
                     const value = row[c.key];
-                    const off = !editing && !FIELD_PATTERNS[c.key].test(value);
-                    const display =
-                      c.key === "drawDate" ? isoToDisplay(value) : value;
+                    const pattern = FIELD_PATTERNS[c.key];
+                    const off = !editing && value !== "" && !!pattern && !pattern.test(value);
+                    const display = c.date ? isoToDisplay(value) : value;
                     return (
                       <td
                         key={c.key}
                         className={cn("px-4 py-2.5 align-middle", c.mono && "font-mono")}
                       >
                         {editing && draft ? (
-                          c.key === "drawDate" ? (
-                            <input
-                              type="date"
-                              value={draft.drawDate}
-                              onChange={(e) =>
-                                setDraft({ ...draft, drawDate: e.target.value })
-                              }
-                              className="w-full min-w-36 rounded-md border border-slate-300 px-2 py-1 text-sm focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          c.date ? (
+                            <DatePicker
+                              value={draft[c.key]}
+                              onChange={(v) => setDraft({ ...draft, [c.key]: v })}
+                              className="min-w-40"
                             />
                           ) : (
                             <input
@@ -170,7 +178,7 @@ export function TicketTable({ rows, onUpdate, onDelete }: Props) {
                             />
                           )
                         ) : (
-                          <span className="flex items-center gap-1.5 text-slate-800">
+                          <span className="flex items-center gap-1.5 whitespace-nowrap text-slate-800">
                             {off && (
                               <TriangleAlert
                                 className="h-3.5 w-3.5 shrink-0 text-amber-500"

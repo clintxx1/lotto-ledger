@@ -106,7 +106,7 @@ export function UploadZone({ onFile, busy, progress, progressLabel }: Props) {
             <ImageUp className="h-7 w-7" />
           </div>
           <p className="text-base font-semibold text-slate-800">
-            Drop a lotto ticket photo here
+            Drop a ticket or validation photo here
           </p>
           <p className="mt-1 text-sm text-slate-500">
             or <span className="font-medium text-emerald-600">browse</span> to
@@ -114,7 +114,7 @@ export function UploadZone({ onFile, busy, progress, progressLabel }: Props) {
           </p>
           <p className="mt-4 flex items-center gap-1.5 text-xs text-slate-400">
             <ScanLine className="h-3.5 w-3.5" />
-            Reads ticket #, draw date &amp; agent # automatically
+            Detects tickets &amp; validation slips automatically
           </p>
         </>
       )}

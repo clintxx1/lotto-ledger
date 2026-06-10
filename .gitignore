@@ -39,3 +39,12 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# tesseract model downloaded by the OCR harness (npm run ocr)
+/eng.traineddata
+
+# local ticket photos used for OCR testing — private, keep out of the repo
+/ticket-sample/
+
+# PR description (reference only; paste into the PR body)
+/PR_SUMMARY.md
