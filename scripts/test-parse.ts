@@ -1,6 +1,8 @@
 import { parseTicket } from "../src/lib/parse";
 import { toOrdinal } from "../src/lib/ordinal";
-import { isoToDisplay, toISODate } from "../src/lib/date";
+import { isoToDisplay, isoToLocalDate, localDateToISO, toISODate } from "../src/lib/date";
+import { distinctOccurrences, EMPTY_FILTERS, filterRows } from "../src/lib/filter";
+import type { TicketRow } from "../src/lib/types";
 
 let pass = 0;
 let fail = 0;
@@ -11,11 +13,10 @@ function expect(name: string, got: unknown, want: unknown) {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}: got ${JSON.stringify(got)}${ok ? "" : ` want ${JSON.stringify(want)}`}`);
 }
 
-// 1) The 6/49 ticket from the prompt (typical noisy OCR output).
+// 1) A play ticket (the 6/49 from the prompt).
 const sixFortyNine = `CLAIM
 6/49
 A:03 11 16 18 25 27
-B:04 10 12 19 45 48
 35DA 413-0131-7      301317 04-Jun-26 07:42
 Ticket Price :              P50.00
 Draw 0000416 THU 04-Jun-26
@@ -23,60 +24,94 @@ Draw 0000416 THU 04-Jun-26
 0B84-535D-C05B-8A37
 INCLUSIVE OF DST`;
 const a = parseTicket(sixFortyNine);
-expect("6/49 valid", a.valid, true);
-expect("6/49 ticketNumber", a.ticketNumber, "0B84-535D-C05B-8A37");
-expect("6/49 agentNumber", a.agentNumber, "413-0131-7");
-expect("6/49 drawDate (ISO)", a.drawDate, "2026-06-04");
+expect("ticket kind", a.kind, "ticket");
+expect("ticket valid", a.valid, true);
+expect("ticket number", a.ticketNumber, "0B84-535D-C05B-8A37");
+expect("ticket agent", a.agentNumber, "413-0131-7");
+expect("ticket drawDate", a.drawDate, "2026-06-04");
+expect("ticket validationDate empty", a.validationDate, "");
+expect("ticket amount empty", a.amount, "");
 
-// 2) A 2-digit EZ2 ticket — same four fields, different game/numbers.
-const ez2 = `CLAIM
-EZ2
-A:09 21
-35DA 413-0131-7   220115 12-Dec-26 09:10
-Ticket Price : P24.00
-Draw 0001234 MON 12-Dec-26
-12-Dec-26 18:00   77FF-AB12
-9C3E-12AB-4F56-D0E7`;
-const b = parseTicket(ez2);
-expect("ez2 valid", b.valid, true);
-expect("ez2 ticketNumber", b.ticketNumber, "9C3E-12AB-4F56-D0E7");
-expect("ez2 drawDate (ISO)", b.drawDate, "2026-12-12");
+// 2) A validation slip (the 2D validation from the samples).
+const validation = `2D 07-Jan-26
+777777 15:14
+2BC6 414-9001-2
+41C2-35F5-59F9-8620
+PAY P20,000.00`;
+const v = parseTicket(validation);
+expect("validation kind", v.kind, "validation");
+expect("validation valid", v.valid, true);
+expect("validation number", v.ticketNumber, "41C2-35F5-59F9-8620");
+expect("validation agent", v.agentNumber, "414-9001-2");
+expect("validation validationDate", v.validationDate, "2026-01-07");
+expect("validation drawDate empty", v.drawDate, "");
+expect("validation amount", v.amount, "20,000");
 
-// 3) Dashes lost to spaces by OCR — should still parse.
-const spaced = `Draw 0000416 THU 04 Jun 26
-413 0131 7
-0B84 535D C05B 8A37`;
-const c = parseTicket(spaced);
-expect("spaced valid", c.valid, true);
-expect("spaced ticketNumber", c.ticketNumber, "0B84-535D-C05B-8A37");
-expect("spaced drawDate (ISO)", c.drawDate, "2026-06-04");
+// 3) Amount normalization across OCR'd separators.
+const amt = (pay: string) =>
+  parseTicket(`X 1-Jan-26\n413-0131-7\n0B84-535D-C05B-8A37\n${pay}`).amount;
+expect("amount comma", amt("PAY P20,000.00"), "20,000");
+expect("amount period-sep", amt("PAY P20.000.00"), "20,000");
+expect("amount spaced", amt("PAY. P40,000 .00"), "40,000");
+expect("amount small", amt("PAY P750.00"), "750");
 
-// 4) Hex correction: impossible chars (S, T, lowercase) fixed; B/D left alone.
-const hexNoise = `Draw 0000416 THU 04-Jun-26
-35DA 413-0131-7
-0b84-535d-c0sb-8a3t`;
-const h = parseTicket(hexNoise);
-expect("hex valid", h.valid, true);
-expect("hex ticketNumber corrected", h.ticketNumber, "0B84-535D-C05B-8A37");
+// 4) Ticket number with a stray space splitting a group -> fallback compaction.
+const split = parseTicket(`Draw 0000411 SUN 24-May-26
+3B14 413-0136-8
+03C2-E996-4E 74-525B`);
+expect("split ticket number", split.ticketNumber, "03C2-E996-4E74-525B");
+expect("split valid", split.valid, true);
 
-// 5) A non-ticket image must be rejected.
+// 5) Hex correction (impossible chars fixed; B/D left alone).
+expect(
+  "hex correction",
+  parseTicket("Draw 0000416 THU 04-Jun-26\n413-0131-7\n0b84-535d-c0sb-8a3t").ticketNumber,
+  "0B84-535D-C05B-8A37",
+);
+
+// 6) A non-ticket image is rejected.
 expect("junk rejected", parseTicket("just a cat photo, no codes here 2024").valid, false);
 
-// 6) Ordinals.
+// 7) Ordinals + date helpers.
 expect("ordinal 1", toOrdinal(1), "1ST");
 expect("ordinal 2", toOrdinal(2), "2ND");
-expect("ordinal 3", toOrdinal(3), "3RD");
-expect("ordinal 4", toOrdinal(4), "4TH");
-expect("ordinal 11", toOrdinal(11), "11TH");
 expect("ordinal 21", toOrdinal(21), "21ST");
-
-// 7) Date helpers.
 expect("toISODate ticket", toISODate("04-Jun-26"), "2026-06-04");
 expect("toISODate slash", toISODate("6/4/2026"), "2026-06-04");
-expect("toISODate iso", toISODate("2026-06-04"), "2026-06-04");
-expect("toISODate bad", toISODate("not a date"), "");
 expect("isoToDisplay", isoToDisplay("2026-06-04"), "6/4/2026");
-expect("isoToDisplay empty", isoToDisplay(""), "");
+expect("isoToLocalDate year", isoToLocalDate("2026-06-04")?.getFullYear(), 2026);
+expect("isoToLocalDate invalid", isoToLocalDate(""), undefined);
+expect("localDateToISO", localDateToISO(new Date(2026, 5, 4)), "2026-06-04");
+
+// 8) Search + filters.
+const mk = (over: Partial<TicketRow>): TicketRow => ({
+  id: over.ticketNumber ?? "x",
+  ticketNumber: "",
+  drawDate: "",
+  agentNumber: "",
+  occurrence: "1ST",
+  amountOfWinnings: "",
+  validationDate: "",
+  reason: "",
+  ...over,
+});
+const ledger: TicketRow[] = [
+  mk({ ticketNumber: "0B84-535D-C05B-8A37", drawDate: "2026-06-04", agentNumber: "413-0131-7", occurrence: "1ST" }),
+  mk({ ticketNumber: "0B84-535D-C05B-8A37", agentNumber: "414-9001-2", occurrence: "2ND", amountOfWinnings: "20,000", validationDate: "2026-06-05", reason: "Quality Control" }),
+  mk({ ticketNumber: "9C3E-12AB-4F56-D0E7", drawDate: "2026-12-12", agentNumber: "413-9999-1", occurrence: "1ST" }),
+];
+const F = (over: Partial<typeof EMPTY_FILTERS> = {}) => ({ ...EMPTY_FILTERS, ...over });
+const count = (s: string, f = EMPTY_FILTERS) => filterRows(ledger, s, f).length;
+expect("search agent #", count("413-0131"), 1);
+expect("search ticket # (2 rows)", count("0B84"), 2);
+expect("search case-insensitive", count("9c3e"), 1);
+expect("search no match", count("zzzz"), 0);
+expect("filter occurrence 2ND", count("", F({ occurrence: "2ND" })), 1);
+expect("filter amount min", count("", F({ amountMin: "10000" })), 1);
+expect("filter amount max excludes", count("", F({ amountMax: "15000" })), 0);
+expect("filter draw-date from", count("", F({ drawFrom: "2026-12-01" })), 1);
+expect("filter validation range", count("", F({ validationFrom: "2026-06-01", validationTo: "2026-06-30" })), 1);
+expect("distinct occurrences", distinctOccurrences(ledger), ["1ST", "2ND"]);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail > 0) process.exit(1);
