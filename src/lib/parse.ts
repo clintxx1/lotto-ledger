@@ -17,35 +17,49 @@ const HEX_FIX: Record<string, string> = {
   O: "0", Q: "0", I: "1", L: "1", "|": "1", Z: "2", S: "5", G: "6", T: "7",
 };
 
-function correctHexGroup(group: string): string {
-  return group
+function correctHex(s: string): string {
+  return s
     .toUpperCase()
     .split("")
     .map((ch) => (/[0-9A-F]/.test(ch) ? ch : (HEX_FIX[ch] ?? ch)))
     .join("");
 }
 
+const group4 = (hex16: string): string =>
+  `${hex16.slice(0, 4)}-${hex16.slice(4, 8)}-${hex16.slice(8, 12)}-${hex16.slice(12, 16)}`;
+
 /**
- * Ticket number: four 4-char groups, e.g. `0B84-535D-C05B-8A37`. It is the only
- * 4x4x4x4 token on the stub, so we take the last match (near the bottom) and
- * hex-correct each group.
+ * Ticket number: 16 hex chars in four groups, e.g. `0B84-535D-C05B-8A37`.
+ * First the strict 4×4×4×4 pattern (dash/space separated); if that fails
+ * (e.g. OCR split a group with a stray space — "…-4E 74-…"), fall back to any
+ * single line that compacts to exactly 16 hex characters. The ticket number is
+ * near the bottom, so the last match wins.
  */
 function findTicketNumber(text: string): string | null {
-  const lastMatch = (source: string): string | null => {
+  const lastStrict = (source: string): string | null => {
     const re = new RegExp(source, "gi");
     let m: RegExpExecArray | null;
     let last: string | null = null;
     while ((m = re.exec(text)) !== null) {
-      last = [m[1], m[2], m[3], m[4]].map(correctHexGroup).join("-");
+      last = group4(correctHex(m[1] + m[2] + m[3] + m[4]));
     }
     return last;
   };
-  return (
-    lastMatch("([0-9A-Z]{4})-([0-9A-Z]{4})-([0-9A-Z]{4})-([0-9A-Z]{4})") ??
-    lastMatch(
+  const strict =
+    lastStrict("([0-9A-Z]{4})-([0-9A-Z]{4})-([0-9A-Z]{4})-([0-9A-Z]{4})") ??
+    lastStrict(
       "([0-9A-Z]{4})[ \\t-]+([0-9A-Z]{4})[ \\t-]+([0-9A-Z]{4})[ \\t-]+([0-9A-Z]{4})",
-    )
-  );
+    );
+  if (strict) return strict;
+
+  let fallback: string | null = null;
+  for (const line of text.split("\n")) {
+    const compact = correctHex(line.replace(/[^0-9A-Za-z]/g, ""));
+    if (compact.length === 16 && /^[0-9A-F]{16}$/.test(compact)) {
+      fallback = group4(compact);
+    }
+  }
+  return fallback;
 }
 
 /**
@@ -62,12 +76,12 @@ function findAgentNumber(text: string): string | null {
 }
 
 /**
- * Draw date, returned as ISO `YYYY-MM-DD`. Several dates can appear on a ticket,
- * so we prefer the one on the "Draw …" line, then the agent-number row, then the
- * first valid date. Matching real month names only stops a day-of-week like
- * "THU" from consuming the date's own digits.
+ * Date, returned as ISO `YYYY-MM-DD`. Several dates can appear, so prefer the
+ * "Draw …" line (ticket draw date), then the agent-number row, then the first
+ * valid date. Matching real month names only stops a day-of-week like "THU"
+ * from consuming the date's own digits.
  */
-function findDrawDate(text: string): string | null {
+function findDate(text: string): string | null {
   const monthAlt = MONTHS.join("|");
   const found: { value: string; line: string }[] = [];
   for (const line of text.split("\n")) {
@@ -92,27 +106,57 @@ function findDrawDate(text: string): string | null {
   );
 }
 
+/** A validation slip is identified by a "PAY <amount>" line. */
+function isValidation(text: string): boolean {
+  return /PAY[\s.:]*[P₱]?\s*\d/i.test(text);
+}
+
 /**
- * Extract the four target fields from raw OCR text. The image is treated as a
- * valid lotto ticket only when all three scannable fields parse cleanly — a
- * strict gate that rejects non-ticket images.
+ * Winnings amount from a "PAY P20,000.00" line, normalized to "20,000". OCR
+ * mangles thousands separators (commas ↔ periods, stray spaces), so we drop the
+ * trailing cents group and keep only the integer pesos.
+ */
+function findAmount(text: string): string {
+  const m = text.match(/PAY[\s.:]*[P₱]?\s*([0-9][0-9., \t]*)/i);
+  if (!m) return "";
+  const cleaned = m[1].replace(/[ \t]/g, "").replace(/[.,]\d{2}$/, "");
+  const digits = cleaned.replace(/\D/g, "");
+  return digits ? Number(digits).toLocaleString("en-US") : "";
+}
+
+/**
+ * Extract fields from raw OCR text. A play ticket needs ticket #, agent # and
+ * draw date; a validation slip needs ticket #, agent # and validation date
+ * (amount is best-effort). Anything else is rejected as not-a-ticket.
  */
 export function parseTicket(rawText: string): ParsedTicket {
   const text = normalize(rawText);
   const ticketNumber = findTicketNumber(text);
   const agentNumber = findAgentNumber(text);
-  const drawDate = findDrawDate(text);
-  const valid = Boolean(ticketNumber && agentNumber && drawDate);
+  const date = findDate(text);
+  const validation = isValidation(text);
+
+  const kind = validation ? "validation" : "ticket";
+  const drawDate = validation ? "" : (date ?? "");
+  const validationDate = validation ? (date ?? "") : "";
+  const amount = validation ? findAmount(text) : "";
+
+  const primaryDate = validation ? validationDate : drawDate;
+  const valid = Boolean(ticketNumber && agentNumber && primaryDate);
   const missing = [
     !ticketNumber && "ticket number",
-    !drawDate && "draw date",
+    !primaryDate && (validation ? "validation date" : "draw date"),
     !agentNumber && "agent number",
   ].filter((x): x is string => Boolean(x));
+
   return {
+    kind,
     valid,
     ticketNumber: ticketNumber ?? "",
-    drawDate: drawDate ?? "",
+    drawDate,
     agentNumber: agentNumber ?? "",
+    validationDate,
+    amount,
     reason: valid ? "" : `couldn't read ${missing.join(", ")}`,
     raw: rawText,
   };
